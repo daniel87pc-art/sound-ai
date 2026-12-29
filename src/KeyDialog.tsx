@@ -1,60 +1,99 @@
-import { useState } from 'react';
-import { local, type Engine } from './api';
+import { useEffect, useState, type ReactNode } from 'react';
+import { api, local, type Engine } from './api';
 import { Modal, Segmented } from './ui';
 
-export function KeySteps() {
+const STEPS: Record<Engine, { title: string; steps: ReactNode[]; note: string }> = {
+  gemini: {
+    title: 'איך משיגים מפתח Gemini חינמי?',
+    steps: [
+      <>נכנסים ל-<a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="font-semibold">aistudio.google.com/apikey</a> עם חשבון Google.</>,
+      <>לוחצים <b dir="ltr">Create API key</b>. לא צריך כרטיס אשראי.</>,
+      <>מעתיקים את המפתח (מתחיל ב-<span dir="ltr">AIza</span>) ומדביקים כאן.</>,
+    ],
+    note: 'מפתח חינמי מוגבל במספר יצירות בדקה וביום.',
+  },
+  eleven: {
+    title: 'איך משיגים מפתח ElevenLabs?',
+    steps: [
+      <>נרשמים ב-<a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noreferrer" className="font-semibold">elevenlabs.io</a> (יש חשבון חינמי).</>,
+      <>בתפריט: <b>Developers</b> ⟵ <b dir="ltr">API Keys</b> ⟵ <b dir="ltr">Create API Key</b>.</>,
+      <>מעתיקים את המפתח (מתחיל ב-<span dir="ltr">sk_</span>) ומדביקים כאן.</>,
+    ],
+    note: 'בחשבון החינמי יש 10,000 תווים בחודש.',
+  },
+};
+
+export function KeySteps({ engine = 'gemini' }: { engine?: Engine }) {
+  const d = STEPS[engine];
   return (
-    <div className="flex flex-col gap-2.5 rounded-[18px] bg-[#F7F7FB] p-4">
-      <div className="text-[15px] font-semibold">איך משיגים מפתח Gemini חינמי?</div>
-      {[
-        <>נכנסים ל-<a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="font-semibold">aistudio.google.com/apikey</a> עם חשבון Google.</>,
-        <>לוחצים <b dir="ltr">Create API key</b>. לא צריך כרטיס אשראי.</>,
-        <>מעתיקים את המפתח ומדביקים כאן.</>,
-      ].map((t, i) => (
+    <div className="flex flex-col gap-2 rounded-[18px] bg-[#F7F7FB] p-3.5">
+      <div className="text-[15px] font-semibold">{d.title}</div>
+      {d.steps.map((t, i) => (
         <div key={i} className="flex items-start gap-3 text-sm leading-normal text-[#3D3F48]">
           <span className="flex h-6 w-6 flex-none items-center justify-center rounded-full border border-[#DCDCF6] bg-white text-xs font-semibold text-accent">{i + 1}</span>
           <span>{t}</span>
         </div>
       ))}
-      <div className="text-xs leading-normal text-muted">ב-ElevenLabs יש גם חשבון חינמי (10,000 תווים בחודש): elevenlabs.io ⟵ Developers ⟵ API Keys.</div>
+      <div className="text-xs leading-normal text-muted">{d.note}</div>
     </div>
   );
 }
 
-export function KeyForm({ onSaved, initial = 'gemini' }: { onSaved: () => void; initial?: Engine }) {
-  const [engine, setEngine] = useState<Engine>(initial);
-  const [value, setValue] = useState('');
-  const save = () => { local.setUserKey(engine, value); setValue(''); onSaved(); };
-  return (
-    <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); if (value.trim()) save(); }}>
-      <Segmented label="סוג מפתח" value={engine} onChange={setEngine} options={[{ value: 'gemini', label: 'Gemini · חינמי' }, { value: 'eleven', label: 'ElevenLabs' }]} />
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor="ukey" className="text-sm font-semibold">מפתח API</label>
-        <input id="ukey" type="password" autoComplete="off" dir="ltr" placeholder={engine === 'gemini' ? 'AIzaSy...' : 'sk_...'} value={value} onChange={(e) => setValue(e.target.value)}
-          className="h-12 rounded-[14px] border border-field px-3.5 text-base" />
-        <div className="text-xs text-muted">המפתח נשמר רק בדפדפן הזה ונשלח רק בזמן יצירה. השרת לא שומר אותו.</div>
+/** A client the owner created: pick your name, type the password the owner gave you. */
+export function ClientLogin({ onChanged, current }: { onChanged: () => void; current?: string | null }) {
+  const [list, setList] = useState<{ id: string; name: string }[] | null>(null);
+  const [id, setId] = useState('');
+  const [password, setPassword] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api<{ clients: { id: string; name: string }[] }>('/api/clients').then((r) => setList(r.clients)).catch(() => setList([])); }, []);
+  if (current) {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-line px-3 py-2">
+        <div className="text-sm"><b>מחובר כ: {current}</b><div className="text-xs text-muted">עובד עם המפתח שהוגדר לך.</div></div>
+        <button type="button" onClick={() => { local.setClientToken(''); onChanged(); }} className="h-9 rounded-lg border border-field px-3 text-sm">התנתק</button>
       </div>
-      <button type="submit" disabled={!value.trim()} className="h-12 rounded-2xl bg-accent text-base font-semibold text-white">חבר</button>
+    );
+  }
+  if (!list?.length) return null;
+  const login = async () => {
+    setBusy(true); setErr('');
+    try { const r = await api<{ token: string }>('/api/client/login', { body: { id, password } }); local.setClientToken(r.token); setPassword(''); onChanged(); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form className="flex flex-col gap-2 rounded-2xl border border-line p-3" onSubmit={(e) => { e.preventDefault(); if (id && password) login(); }}>
+      <div className="text-sm font-semibold">כניסה ללקוח קיים</div>
+      <select aria-label="השם שלך" value={id} onChange={(e) => setId(e.target.value)} className="h-11 rounded-xl border border-field bg-white px-3 text-base">
+        <option value="">בחר את השם שלך…</option>
+        {list.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+      </select>
+      <div className="flex gap-2">
+        <input type="password" aria-label="סיסמה" placeholder="סיסמה" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)}
+          className="h-11 min-w-0 flex-1 rounded-xl border border-field px-3 text-base" />
+        <button type="submit" disabled={!id || !password || busy} className="h-11 rounded-xl bg-ink px-4 text-sm font-semibold text-white">{busy ? '…' : 'כניסה'}</button>
+      </div>
+      {err && <div role="alert" className="text-xs text-[#B4321F]">{err}</div>}
     </form>
   );
 }
 
-function TeamCode({ onChanged }: { onChanged: () => void }) {
-  const [code, setCode] = useState('');
-  const has = !!local.teamToken();
+export function KeyForm({ onSaved, initial = 'gemini', steps = false }: { onSaved: () => void; initial?: Engine; steps?: boolean }) {
+  const [engine, setEngine] = useState<Engine>(initial);
+  const [value, setValue] = useState('');
+  const save = () => { local.setUserKey(engine, value); setValue(''); onSaved(); };
   return (
-    <div className="flex flex-col gap-2 rounded-2xl border border-line p-3">
-      <div className="text-sm font-semibold">קוד צוות {has && <span className="font-normal text-ok">· מחובר</span>}</div>
-      <div className="text-xs text-muted">עובדים מקבלים מהמנהל קוד צוות, ואז עובדים על מפתחות המערכת בלי מפתח משלהם.</div>
-      {has ? (
-        <button type="button" onClick={() => { local.setTeamToken(''); onChanged(); }} className="h-9 self-start rounded-lg border border-field px-3 text-sm">נתק קוד צוות</button>
-      ) : (
-        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (code.trim()) { local.setTeamToken(code); setCode(''); onChanged(); } }}>
-          <input aria-label="קוד צוות" dir="ltr" value={code} onChange={(e) => setCode(e.target.value)} className="h-10 min-w-0 flex-1 rounded-lg border border-field px-3 text-base" />
-          <button type="submit" disabled={!code.trim()} className="h-10 rounded-lg bg-ink px-4 text-sm font-semibold text-white">חבר</button>
-        </form>
-      )}
-    </div>
+    <form className="flex flex-col gap-2.5" onSubmit={(e) => { e.preventDefault(); if (value.trim()) save(); }}>
+      <Segmented label="סוג מפתח" value={engine} onChange={setEngine} options={[{ value: 'gemini', label: 'Gemini · חינמי' }, { value: 'eleven', label: 'ElevenLabs' }]} />
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="ukey" className="text-sm font-semibold">מפתח API</label>
+        <input id="ukey" type="password" autoComplete="off" dir="ltr" placeholder={engine === 'gemini' ? 'AIzaSy...' : 'sk_...'} value={value} onChange={(e) => setValue(e.target.value)}
+          className="h-11 rounded-[14px] border border-field px-3.5 text-base" />
+        <div className="text-xs text-muted">המפתח נשמר רק בדפדפן הזה ונשלח רק בזמן יצירה. השרת לא שומר אותו.</div>
+      </div>
+      <button type="submit" disabled={!value.trim()} className="h-11 rounded-2xl bg-accent text-base font-semibold text-white">חבר</button>
+      {steps && <KeySteps engine={engine} />}
+    </form>
   );
 }
 
@@ -72,7 +111,7 @@ function ClearAll({ onDone }: { onDone: () => void }) {
   );
 }
 
-export function KeyDialog({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+export function KeyDialog({ onClose, onChanged, clientName }: { onClose: () => void; onChanged: () => void; clientName?: string | null }) {
   const [, force] = useState(0);
   const changed = () => { force((n) => n + 1); onChanged(); };
   const row = (e: Engine, label: string) => {
@@ -89,15 +128,30 @@ export function KeyDialog({ onClose, onChanged }: { onClose: () => void; onChang
     );
   };
   return (
-    <Modal title="המפתח שלי" onClose={onClose}>
-      <div className="flex flex-col gap-3">
-        {row('gemini', 'Gemini')}
-        {row('eleven', 'ElevenLabs')}
-        <KeyForm onSaved={changed} initial={local.userKey('gemini') ? 'eleven' : 'gemini'} />
-        <TeamCode onChanged={changed} />
-        <details className="text-sm"><summary className="cursor-pointer text-accent">איך משיגים מפתח חינמי?</summary><div className="mt-2"><KeySteps /></div></details>
-        <ClearAll onDone={changed} />
+    <Modal title="המפתח שלי" onClose={onClose} wide>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="flex flex-col gap-3">
+          <ClientLogin onChanged={changed} current={clientName} />
+          {row('gemini', 'Gemini')}
+          {row('eleven', 'ElevenLabs')}
+          {!clientName && !local.userKey('gemini') && !local.userKey('eleven') && (
+            <div className="rounded-2xl bg-[#F7F7FB] p-3 text-sm leading-normal text-[#4A4C56]">קיבלת שם וסיסמה מבעל המערכת? היכנס למעלה. אחרת, חבר מפתח משלך.</div>
+          )}
+          <ClearAll onDone={changed} />
+        </div>
+        <KeyForm onSaved={changed} steps initial={local.userKey('gemini') ? 'eleven' : 'gemini'} />
       </div>
     </Modal>
+  );
+}
+
+/** Welcome card: client login or own key, one at a time so it fits on one screen. */
+export function ConnectCard({ hasClients, onChanged }: { hasClients: boolean; onChanged: () => void }) {
+  const [mode, setMode] = useState<'client' | 'key'>(hasClients ? 'client' : 'key');
+  return (
+    <div className="flex flex-col gap-3">
+      {hasClients && <Segmented label="איך להתחבר" value={mode} onChange={setMode} options={[{ value: 'client', label: 'יש לי שם וסיסמה' }, { value: 'key', label: 'מפתח משלי' }]} />}
+      {mode === 'client' && hasClients ? <ClientLogin onChanged={onChanged} /> : <KeyForm steps onSaved={onChanged} />}
+    </div>
   );
 }

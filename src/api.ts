@@ -2,6 +2,7 @@
 const K = {
   admin: 'sa_admin_token',
   team: 'sa_team_token',
+  client: 'sa_client_token',
   gemini: 'sa_user_key_gemini',
   eleven: 'sa_user_key_eleven',
   prefs: 'sa_prefs',
@@ -37,6 +38,8 @@ export const local = {
   setAdminToken: (v: string) => set(K.admin, v),
   teamToken: () => get(K.team),
   setTeamToken: (v: string) => set(K.team, v.trim()),
+  clientToken: () => get(K.client),
+  setClientToken: (v: string) => set(K.client, v),
   userKey: (e: Engine) => get(e === 'gemini' ? K.gemini : K.eleven),
   setUserKey: (e: Engine, v: string) => set(e === 'gemini' ? K.gemini : K.eleven, v.trim()),
   prefs<T>(fallback: T): T { try { return { ...fallback, ...JSON.parse(get(K.prefs) || '{}') }; } catch { return fallback; } },
@@ -70,6 +73,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   const add = (h: string, v: string) => { if (v) headers[h] = v; };
   add('x-admin-token', local.adminToken());
   add('x-team-token', local.teamToken());
+  add('x-client-token', local.clientToken());
   add('x-user-key-gemini', local.userKey('gemini'));
   add('x-user-key-eleven', local.userKey('eleven'));
   const res = await fetch(path, {
@@ -91,4 +95,7 @@ export interface Status {
   dictionary: { word: string; say: string }[];
   publicUrl: string;
   needsSetup: boolean;
+  client: { name: string } | null;
+  clientEngines: { gemini: boolean; elevenlabs: boolean };
+  hasClients: boolean;
 }

@@ -97,7 +97,11 @@ export async function synthesize(opts: { apiKey: string; model: string; text: st
 
 async function synthesizeOnce(opts: { apiKey: string; model: string; text: string; voice: string; style: string }): Promise<Buffer> {
   const style = opts.style.trim();
-  const prompt = style ? `${style}: ${opts.text}` : `Read this text clearly and professionally: ${opts.text}`;
+  // The style is a director's note, kept apart from the words to say, so the voice never reads it out loud.
+  const prompt = style
+    ? `Read the transcript aloud. Speak ONLY the words of the transcript, never the notes.\n` +
+      `### DIRECTOR'S NOTES\nStyle: ${style}\n### TRANSCRIPT\n${opts.text}`
+    : `Read this text clearly and professionally: ${opts.text}`;
   const body = (voiceConfig: unknown) => ({
     contents: [{ parts: [{ text: prompt }] }],
     generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig } },

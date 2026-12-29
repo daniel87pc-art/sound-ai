@@ -6,6 +6,7 @@ import { initSecret, encrypt, decrypt, verifyPassword, hashPassword, signToken, 
 import { initStore, resolveSecret, envSecret, getSettings, updateSettings, consumeQuota, refundQuota, usageToday, type AccessMode } from './store.js';
 import { synthesize, humanize, applyDictionary, pausesToText, ApiError } from './gemini.js';
 import { listVoices, synthesizeEleven, elevenCredits } from './eleven.js';
+import { clients, saveClients, newId, exportClients, needsSecretUpdate, loadClientsFromEnv, clientToken, clientFromToken, checkClientPassword } from './clients.js';
 
 const DEV = process.argv.includes('--dev');
 const PORT = Number(process.env.PORT) || 3000;
@@ -18,6 +19,7 @@ app.set('trust proxy', true);
 app.use(express.json({ limit: '1mb' }));
 
 // ---------- helpers ----------
+const clientOf = (req: Request) => clientFromToken(req.header('x-client-token') || undefined);
 const isAdmin = (req: Request) => verifyToken(req.header('x-admin-token') || undefined, getSettings().tokenVersion);
 
 /** ADMIN_PASSWORD from the environment (AI Studio: Settings > Secrets) always works, even if storage was reset. */
@@ -44,11 +46,7 @@ function canUseSystem(req: Request): boolean {
   if (isAdmin(req)) return true;
   const s = getSettings();
   if (s.access === 'all') return true;
-  if (s.access === 'team') {
-    const t = req.header('x-team-token') || '';
-    return !!t && safeEqual(t, s.teamToken);
-  }
-  return false;
+  return false; // everyone else: a client account (name + password) or their own key
 }
 
 function fail(res: Response, status: number, code: string, message: string) {
@@ -88,6 +86,13 @@ function resolveKey(engine: Engine, req: Request, res: Response, units: number):
   const own = (req.header(engine === 'gemini' ? 'x-user-key-gemini' : 'x-user-key-eleven') || '').trim();
   if (own) return { key: own, counted: false };
   const label = engine === 'gemini' ? 'Gemini' : 'ElevenLabs';
+  // A signed-in client works with the key the owner set for them (never sent to the browser).
+  const client = clientOf(req);
+  if (client) {
+    const ck = engine === 'gemini' ? client.gemini : client.eleven;
+    if (ck) return { key: ck, counted: false };
+    if (!canUseSystem(req)) { fail(res, 402, 'NEED_KEY', `לחשבון "${client.name}" לא הוגדר מפתח ${label}.`); return null; }
+  }
   if (!canUseSystem(req)) { fail(res, 402, 'NEED_KEY', `כדי לייצר ב-${label}, יש להזין מפתח API משלך.`); return null; }
   const key = systemKey(engine === 'gemini' ? 'gemini' : 'elevenlabs');
   if (!key) { fail(res, 402, 'NEED_KEY', `לא הוגדר מפתח ${label} במערכת. אפשר להזין מפתח משלך.`); return null; }
@@ -119,7 +124,11 @@ app.get('/api/status', (req, res) => {
   const s = getSettings();
   const admin = isAdmin(req);
   const sys = s.enabled || admin ? canUseSystem(req) : false;
+  const client = clientOf(req);
   res.json({
+    client: client ? { name: client.name } : null,
+    clientEngines: { gemini: !!client?.gemini, elevenlabs: !!client?.eleven },
+    hasClients: clients().length > 0,
     enabled: s.enabled,
     isAdmin: admin,
     canUseSystem: sys,
@@ -272,6 +281,55 @@ app.post('/api/admin/password', requireAdmin, (req, res) => {
   res.json({ token: signToken(Date.now() + ADMIN_TTL, tokenVersion) });
 });
 
+// ---------- clients ----------
+app.get('/api/clients', (_req, res) => {
+  res.json({ clients: clients().map((c) => ({ id: c.id, name: c.name })).sort((a, b) => a.name.localeCompare(b.name, 'he')) });
+});
+
+app.post('/api/client/login', (req, res) => {
+  const ip = 'c:' + (req.ip || 'unknown');
+  if (loginBlocked(ip)) return fail(res, 429, 'LOCKED', 'יותר מדי ניסיונות. נסה שוב בעוד 10 דקות.');
+  const c = clients().find((x) => x.id === String(req.body?.id || ''));
+  if (!c || !checkClientPassword(c, String(req.body?.password || ''))) {
+    loginFailed(ip);
+    return fail(res, 401, 'BAD_PASSWORD', 'השם או הסיסמה לא נכונים.');
+  }
+  attempts.delete(ip);
+  res.json({ token: clientToken(c), name: c.name });
+});
+
+const clientView = () => ({
+  clients: clients().map((c) => ({ id: c.id, name: c.name, gemini: mask(c.gemini || null), eleven: mask(c.eleven || null) })),
+  secretValue: exportClients(clients()),
+  needsSecretUpdate: needsSecretUpdate(),
+  secretSet: !!process.env.SOUNDAI_CLIENTS,
+});
+
+app.get('/api/admin/clients', requireAdmin, (_req, res) => res.json(clientView()));
+
+/** Add or edit one client. Empty password/key fields keep the current value; key "-" removes it. */
+app.put('/api/admin/clients', requireAdmin, (req, res) => {
+  const b = req.body || {};
+  const name = String(b.name || '').trim().slice(0, 60);
+  if (!name) return fail(res, 400, 'EMPTY', 'יש להזין שם לקוח.');
+  const list = [...clients()];
+  const i = b.id ? list.findIndex((c) => c.id === b.id) : -1;
+  if (list.some((c, j) => j !== i && c.name === name)) return fail(res, 409, 'DUP', 'כבר יש לקוח בשם הזה.');
+  const password = String(b.password || '');
+  if (i < 0 && !password) return fail(res, 400, 'EMPTY', 'יש להזין סיסמה ללקוח.');
+  const keyVal = (v: unknown, old?: string) => { const t = String(v ?? '').trim(); return t === '-' ? undefined : t || old; };
+  const base = i >= 0 ? list[i] : { id: newId(), name, hash: '' };
+  const rec = { ...base, name, hash: password ? hashPassword(password) : base.hash, gemini: keyVal(b.gemini, base.gemini), eleven: keyVal(b.eleven, base.eleven) };
+  if (i >= 0) list[i] = rec; else list.push(rec);
+  saveClients(list);
+  res.json(clientView());
+});
+
+app.delete('/api/admin/clients/:id', requireAdmin, (req, res) => {
+  saveClients(clients().filter((c) => c.id !== req.params.id));
+  res.json(clientView());
+});
+
 app.use('/api', (_req, res) => fail(res, 404, 'NOT_FOUND', 'לא נמצא.'));
 
 // ---------- client ----------
@@ -281,6 +339,7 @@ async function start() {
   if (early) initSecret(early);
   const firstRun = await initStore(process.env.ADMIN_PASSWORD, early ? encrypt : undefined, early ? decrypt : undefined);
   if (!early) initSecret(resolveSecret());
+  loadClientsFromEnv();
   // The initial password is now stored only as a hash; remove the plain copy from a local .env.
   if (firstRun && fs.existsSync('.env') && /^ADMIN_PASSWORD=.+$/m.test(fs.readFileSync('.env', 'utf8'))) {
     const env = fs.readFileSync('.env', 'utf8').replace(/^ADMIN_PASSWORD=.*$/m, 'ADMIN_PASSWORD=');

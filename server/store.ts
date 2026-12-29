@@ -6,6 +6,8 @@ export type AccessMode = 'team' | 'all' | 'none';
 
 export interface PronEntry { word: string; say: string }
 
+export interface ClientRec { id: string; name: string; hash: string; gemini?: string; eleven?: string }
+
 export interface Settings {
   enabled: boolean;
   access: AccessMode;
@@ -20,6 +22,8 @@ export interface Settings {
   publicUrl: string;
   dictionary: PronEntry[];
   elevenModel: string;
+  /** Named clients, each with their own API keys and password. Survives restarts through the SOUNDAI_CLIENTS secret. */
+  clients?: ClientRec[];
   /** Used only when no APP_SECRET env var is set (for example on AI Studio hosting). */
   appSecret?: string;
   schema?: number;
@@ -45,7 +49,7 @@ let remote: { save: (s: Settings) => Promise<void> } | null = null;
  */
 function defaults(adminPassword: string | undefined): Settings {
   const env = process.env;
-  const access = ['team', 'all', 'none'].includes(env.ACCESS_MODE || '') ? (env.ACCESS_MODE as AccessMode) : 'team';
+  const access = ['team', 'all', 'none'].includes(env.ACCESS_MODE || '') ? (env.ACCESS_MODE as AccessMode) : 'none';
   const limit = Number(env.DAILY_LIMIT);
   return {
     enabled: (env.SYSTEM_ENABLED || '').toLowerCase() !== 'false',

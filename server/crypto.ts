@@ -71,3 +71,8 @@ export function safeEqual(a: string, b: string): boolean {
   const y = Buffer.from(b);
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
+
+/** HMAC of a value with the app secret (used for client sessions). */
+export function sign(value: string): string {
+  return crypto.createHmac('sha256', key()).update(value).digest('base64url');
+}

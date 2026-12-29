@@ -4,7 +4,7 @@ import { b64ToBytes, decode, render, exportAudio, peaks, duration, type Finish, 
 import { GEMINI_VOICES, GENDER_LABEL, fromEleven, type Voice } from './voices';
 import { VoicePicker } from './VoicePicker';
 import { AdminPanel, clientLink } from './AdminPanel';
-import { KeyDialog, KeyForm, KeySteps } from './KeyDialog';
+import { KeyDialog, ConnectCard } from './KeyDialog';
 import { Batch } from './Batch';
 import { Logo, Wave, Segmented, Card, Toggle, PlayIcon, PauseIcon, DownIcon, LockIcon, LinkIcon, KeyIcon, SparkIcon, copyText } from './ui';
 import { downloadBlob } from './zip';
@@ -79,7 +79,7 @@ export default function App() {
   useEffect(() => { refresh(); }, [refresh]);
 
   const hasOwn = (e: Engine) => !!local.userKey(e);
-  const engineReady = (e: Engine) => !!status && (hasOwn(e) || (e === 'gemini' ? status.systemEngines.gemini : status.systemEngines.elevenlabs));
+  const engineReady = (e: Engine) => !!status && (hasOwn(e) || (e === 'gemini' ? status.systemEngines.gemini || status.clientEngines?.gemini : status.systemEngines.elevenlabs || status.clientEngines?.elevenlabs));
   const canGenerate = !!status && (status.enabled || status.isAdmin) && (engineReady('gemini') || engineReady('eleven'));
 
   // If the chosen engine is not available, switch to the one that is.
@@ -221,7 +221,7 @@ export default function App() {
     <>
       {toast && <div role="status" className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-ink px-4 py-2 text-sm text-white">{toast}</div>}
       {showAdmin && <AdminPanel needsSetup={status.needsSetup} onClose={() => { setShowAdmin(false); refresh(); }} onAuthChange={refresh} />}
-      {showKey && <KeyDialog onClose={() => setShowKey(false)} onChanged={() => { setError(''); setKeysVersion((v) => v + 1); refresh(); }} />}
+      {showKey && <KeyDialog clientName={status?.client?.name} onClose={() => setShowKey(false)} onChanged={() => { setError(''); setKeysVersion((v) => v + 1); refresh(); }} />}
     </>
   );
 
@@ -244,14 +244,13 @@ export default function App() {
         <main className="flex flex-1 items-center justify-center px-4 py-8 sm:px-8">
           <div className="flex w-full max-w-[1060px] flex-wrap items-center gap-8">
             <div className="flex min-w-[260px] flex-[1_1_380px] flex-col gap-4">
-              <Wave bars={Array.from({ length: 40 }, (_, i) => 0.12 + Math.abs(Math.sin(i * 0.55) * Math.cos(i * 0.21 + 0.6)) * 0.88)} active progress={0.65} height={90} />
+              <div className="[@media(max-height:760px)]:hidden"><Wave bars={Array.from({ length: 40 }, (_, i) => 0.12 + Math.abs(Math.sin(i * 0.55) * Math.cos(i * 0.21 + 0.6)) * 0.88)} active progress={0.65} height={90} /></div>
               <h1 className="m-0 font-display text-[34px] font-medium leading-[1.05] sm:text-[44px]">קול אנושי, בעברית,<br />בלחיצה אחת.</h1>
-              <p className="m-0 max-w-[460px] text-base leading-relaxed text-[#4A4C56]">כדי להתחיל, חברו מפתח API משלכם. המפתח נשמר רק בדפדפן שלכם ואינו נשמר אצלנו.</p>
+              <p className="m-0 max-w-[460px] text-base leading-relaxed text-[#4A4C56]">{status.hasClients ? 'היכנסו עם השם והסיסמה שקיבלתם, או חברו מפתח API משלכם.' : 'כדי להתחיל, חברו מפתח API משלכם. המפתח נשמר רק בדפדפן שלכם ואינו נשמר אצלנו.'}</p>
             </div>
             <Card className="flex min-w-[260px] flex-[1_1_380px] flex-col gap-4 p-5 shadow-[0_16px_48px_rgba(23,24,28,.07)] sm:p-6">
-              <h2 className="m-0 text-xl font-semibold">חיבור מפתח</h2>
-              <KeyForm onSaved={() => { setKeysVersion((v) => v + 1); refresh(); }} />
-              <KeySteps />
+              <h2 className="m-0 text-xl font-semibold">התחברות</h2>
+              <ConnectCard hasClients={status.hasClients} onChanged={() => { setKeysVersion((v) => v + 1); refresh(); }} />
             </Card>
           </div>
         </main>{modals}
@@ -482,7 +481,7 @@ function Header({ status, view, onView, onAdmin, onKey, onCopy, ownKey }: {
   status: Status; view: 'create' | 'batch'; onView: (v: 'create' | 'batch') => void;
   onAdmin: () => void; onKey: () => void; onCopy: () => void; ownKey: boolean;
 }) {
-  const badge = ownKey ? { t: 'המפתח שלך', c: 'bg-accent-soft text-accent' } : status.canUseSystem ? { t: 'מפתח מערכת', c: 'bg-ok-soft text-ok' } : null;
+  const badge = status.client ? { t: status.client.name, c: 'bg-accent-soft text-accent' } : ownKey ? { t: 'המפתח שלך', c: 'bg-accent-soft text-accent' } : status.isAdmin ? { t: 'מנהל', c: 'bg-ok-soft text-ok' } : status.canUseSystem ? { t: 'מפתח מערכת', c: 'bg-ok-soft text-ok' } : null;
   const tab = (v: 'create' | 'batch', label: string) => (
     <button type="button" aria-current={view === v ? 'page' : undefined} onClick={() => onView(v)}
       className={`rounded-[10px] px-3 py-2 text-sm sm:px-4 ${view === v ? 'bg-white font-semibold shadow-sm' : 'text-[#5A5C66]'}`}>{label}</button>

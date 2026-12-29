@@ -88,7 +88,73 @@ function KeyRow({ kind, label, masked, note, onSaved }: { kind: 'gemini' | 'elev
   );
 }
 
-type Tab = 'general' | 'keys' | 'share' | 'dict' | 'advanced';
+type Tab = 'general' | 'clients' | 'keys' | 'share' | 'dict' | 'advanced';
+
+interface ClientsView {
+  clients: { id: string; name: string; gemini: string | null; eleven: string | null }[];
+  secretValue: string; needsSecretUpdate: boolean; secretSet: boolean;
+}
+
+/** Clients: name + password + their own keys. Kept permanently in the SOUNDAI_CLIENTS secret. */
+function Clients({ copy, flash }: { copy: (t: string) => void; flash: (t: string) => void }) {
+  const [v, setV] = useState<ClientsView | null>(null);
+  const [err, setErr] = useState('');
+  const empty = { id: '', name: '', password: '', gemini: '', eleven: '' };
+  const [f, setF] = useState(empty);
+  const load = () => api<ClientsView>('/api/admin/clients').then(setV).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  const save = async () => {
+    setErr('');
+    try { setV(await api<ClientsView>('/api/admin/clients', { method: 'PUT', body: f })); setF(empty); flash('נשמר'); }
+    catch (e) { setErr((e as Error).message); }
+  };
+  const remove = async (id: string) => { try { setV(await api<ClientsView>(`/api/admin/clients/${id}`, { method: 'DELETE' })); } catch (e) { setErr((e as Error).message); } };
+  if (!v) return <div className="p-4 text-center text-muted">{err || 'טוען…'}</div>;
+  const field = 'h-10 min-w-0 rounded-lg border border-field px-3 text-sm';
+  return (
+    <>
+      {v.needsSecretUpdate && (
+        <section className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#F2D38A] bg-[#FFF9EA] px-3 py-2">
+          <span className="min-w-[220px] flex-1 text-sm leading-snug text-[#5A4A1E]">
+            <b>כדי שיישמר לתמיד:</b> העתק, ואז ב-AI Studio ⚙ ⟵ <b dir="ltr">Secrets</b> {v.secretSet ? 'ערוך את' : 'הוסף'} <b dir="ltr">SOUNDAI_CLIENTS</b> והדבק.
+          </span>
+          <button type="button" onClick={() => copy(v.secretValue)} disabled={!v.secretValue} className="h-9 rounded-lg bg-accent px-3 text-sm font-semibold text-white">העתק ערך</button>
+        </section>
+      )}
+      {err && <div role="alert" className="rounded-xl bg-[#FDECEA] p-3 text-sm text-[#B4321F]">{err}</div>}
+      <div className="grid items-start gap-3 sm:grid-cols-2">
+      <Box title={f.id ? `עריכת ${f.name}` : 'לקוח חדש'}>
+        <div className="grid gap-2">
+          <input aria-label="שם הלקוח" placeholder="שם הלקוח (יופיע ברשימה)" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} className={field} />
+          <input aria-label="סיסמה" placeholder={f.id ? 'סיסמה חדשה (ריק = בלי שינוי)' : 'סיסמה ללקוח'} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} className={field} />
+          <input aria-label="מפתח Gemini" dir="ltr" type="password" autoComplete="off" placeholder={f.id ? 'Gemini key (empty = keep, - = remove)' : 'Gemini key (AIza...)'} value={f.gemini} onChange={(e) => setF({ ...f, gemini: e.target.value })} className={field} />
+          <input aria-label="מפתח ElevenLabs" dir="ltr" type="password" autoComplete="off" placeholder={f.id ? 'ElevenLabs key (empty = keep, - = remove)' : 'ElevenLabs key (sk_...)'} value={f.eleven} onChange={(e) => setF({ ...f, eleven: e.target.value })} className={field} />
+        </div>
+        <div className="flex gap-2">
+          <button type="button" onClick={save} disabled={!f.name.trim() || (!f.id && !f.password)} className="h-10 rounded-lg bg-ink px-4 text-sm font-semibold text-white">{f.id ? 'שמור שינויים' : 'הוסף לקוח'}</button>
+          {f.id && <button type="button" onClick={() => setF(empty)} className="h-10 rounded-lg border border-field px-4 text-sm">ביטול</button>}
+        </div>
+        <div className="text-xs leading-normal text-muted">הלקוח בוחר את השם שלו ומקליד את הסיסמה. הוא עובד רק עם המפתח שלו, והמפתח לא מגיע לדפדפן.</div>
+      </Box>
+      <Box title={`לקוחות (${v.clients.length})${v.clients.length && !v.needsSecretUpdate ? ' · ✓ שמור לצמיתות' : ''}`}>
+        {!v.clients.length && <div className="text-sm text-muted">עדיין אין לקוחות.</div>}
+        <div className="flex max-h-[260px] flex-col gap-2 overflow-y-auto">
+          {v.clients.map((c) => (
+            <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-3 py-2">
+              <div><b className="text-sm">{c.name}</b>
+                <div dir="ltr" className="text-right font-mono text-xs text-muted">{c.gemini ? `Gemini ${c.gemini}` : 'Gemini –'} · {c.eleven ? `Eleven ${c.eleven}` : 'Eleven –'}</div></div>
+              <span className="flex gap-1.5">
+                <button type="button" onClick={() => setF({ ...empty, id: c.id, name: c.name })} className="h-9 rounded-lg border border-field px-3 text-sm">ערוך</button>
+                <TwoStep label="מחק" confirm="כן, מחק" onConfirm={() => remove(c.id)} />
+              </span>
+            </div>
+          ))}
+        </div>
+      </Box>
+      </div>
+    </>
+  );
+}
 
 function Settings({ onLogout }: { onLogout: () => void }) {
   const [s, setS] = useState<AdminSettings | null>(null);
@@ -114,14 +180,14 @@ function Settings({ onLogout }: { onLogout: () => void }) {
   if (!s) return <div className="p-6 text-center text-muted">{err || 'טוען…'}</div>;
   const client = clientLink(s.publicUrl);
   const tabs: { value: Tab; label: string }[] = [
-    { value: 'general', label: 'כללי' }, { value: 'keys', label: 'מפתחות' }, { value: 'share', label: 'שיתוף וצוות' },
+    { value: 'general', label: 'כללי' }, { value: 'clients', label: 'לקוחות' }, { value: 'keys', label: 'מפתחות' }, { value: 'share', label: 'לינק' },
     { value: 'dict', label: 'מילון' }, { value: 'advanced', label: 'מתקדם' },
   ];
 
   return (
     <div className="flex flex-col gap-3">
       {msg && <div role="status" className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-ink px-4 py-2 text-sm text-white">{msg}</div>}
-      <div className="overflow-x-auto"><div className="min-w-[440px]"><Segmented label="אזורי הגדרות" value={tab} onChange={setTab} options={tabs} /></div></div>
+      <div className="overflow-x-auto"><div className="min-w-[500px]"><Segmented label="אזורי הגדרות" value={tab} onChange={setTab} options={tabs} /></div></div>
       {err && <div role="alert" className="rounded-xl bg-[#FDECEA] p-3 text-sm text-[#B4321F]">{err}</div>}
 
       {tab === 'general' && (
@@ -137,14 +203,13 @@ function Settings({ onLogout }: { onLogout: () => void }) {
               : <button type="button" onClick={() => patch({ enabled: true })} className="h-11 rounded-xl bg-[#1F9D55] px-4 font-semibold text-white">הפעל מחדש</button>}
           </section>
           <Box title="מי משתמש במפתחות שלי?">
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2">
               {([
-                ['team', 'צוות בלבד', 'רק מי שהזין קוד צוות. לקוחות מתבקשים מפתח משלהם.'],
-                ['all', 'כולם', 'גם לקוחות משתמשים במפתחות שלך.'],
-                ['none', 'אף אחד', 'כולם רק עם מפתח אישי. אתה ממשיך כרגיל.'],
+                ['none', 'רק אני', 'כל אחד אחר נכנס בשם וסיסמה מלשונית "לקוחות" (עם המפתח שהגדרת לו), או מזין מפתח משלו.'],
+                ['all', 'כולם', 'כל מי שיש לו את הלינק משתמש במפתחות שלך.'],
               ] as const).map(([v, title, text]) => (
-                <label key={v} className={`flex cursor-pointer items-start gap-2 rounded-xl border p-3 ${s.access === v ? 'border-accent bg-[#F7F7FE]' : 'border-line'}`}>
-                  <input type="radio" name="access" checked={s.access === v} onChange={() => patch({ access: v })} className="mt-1 h-4 w-4 accent-[#3D3BD9]" />
+                <label key={v} className={`flex cursor-pointer items-start gap-2 rounded-xl border p-3 ${(s.access === 'all' ? 'all' : 'none') === v ? 'border-accent bg-[#F7F7FE]' : 'border-line'}`}>
+                  <input type="radio" name="access" checked={(s.access === 'all' ? 'all' : 'none') === v} onChange={() => patch({ access: v })} className="mt-1 h-4 w-4 accent-[#3D3BD9]" />
                   <span><span className="block text-sm font-semibold">{title}</span><span className="block text-xs leading-normal text-[#5A5C66]">{text}</span></span>
                 </label>
               ))}
@@ -158,6 +223,8 @@ function Settings({ onLogout }: { onLogout: () => void }) {
           </Box>
         </>
       )}
+
+      {tab === 'clients' && <Clients copy={copy} flash={flash} />}
 
       {tab === 'keys' && (
         <Box>
@@ -178,14 +245,6 @@ function Settings({ onLogout }: { onLogout: () => void }) {
               <button type="button" onClick={() => copy(client)} className="h-10 rounded-lg bg-accent px-4 text-sm font-semibold text-white">העתק</button>
             </div>
             <div className="text-xs leading-normal text-muted">ב-AI Studio: הדבק כאן את הלינק מ-Share. כפתור "לינק ללקוח" למעלה יעתיק אותו. אפשר לשלוח לכמה לקוחות – כל אחד רואה רק את שלו.</div>
-          </Box>
-          <Box title="קוד צוות">
-            <div className="flex flex-wrap items-center gap-2">
-              <span dir="ltr" className="rounded-lg bg-chip px-3 py-2 font-mono text-lg tracking-wider">{s.teamToken}</span>
-              <button type="button" onClick={() => copy(s.teamToken)} className="h-9 rounded-lg border border-field px-3 text-sm">העתק</button>
-              <TwoStep label="צור קוד חדש" confirm="כן, הקוד הישן יפסיק לעבוד" onConfirm={async () => { const r = await api<{ teamToken: string }>('/api/admin/team-token', { body: {} }); setS({ ...s, teamToken: r.teamToken }); flash('נוצר קוד חדש'); }} />
-            </div>
-            <div className="text-xs leading-normal text-muted">עובד פותח את הלינק, לוחץ "המפתח שלי" ומזין את הקוד פעם אחת. מאז הוא עובד על המפתחות שלך (כשהגישה היא "צוות בלבד").</div>
           </Box>
         </>
       )}
