@@ -27,16 +27,16 @@ export interface Settings {
 
 /**
  * Settings are the ONLY thing the server keeps. No user text or audio is ever stored.
- * Local: a JSON file under ./data. Cloud Run (STORE=firestore): one Firestore document.
+ * Local: a JSON file under ./data. AI Studio (firebase-applet-config.json present): one encrypted Firestore document.
  * Cloud Run runs a single instance (--max-instances 1), so the in-memory copy is the truth.
  */
 const APPLET_CONFIG = path.resolve(process.cwd(), 'firebase-applet-config.json');
-let USE_FIRESTORE = process.env.STORE === 'firestore' || fs.existsSync(APPLET_CONFIG);
+let USE_FIRESTORE = fs.existsSync(APPLET_CONFIG);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const FILE = path.join(DATA_DIR, 'settings.json');
 
 let cache: Settings | null = null;
-let fsDoc: any = null; // Firestore DocumentReference
+let remote: { save: (s: Settings) => Promise<void> } | null = null;
 
 function defaults(adminPassword: string | undefined): Settings {
   return {
@@ -63,26 +63,54 @@ export function today(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
 }
 
-/** Loads settings once at startup. Returns true when they were created now (first run). */
-export async function initStore(adminPassword: string | undefined): Promise<boolean> {
+/**
+ * Encryption key for stored settings: APP_SECRET, else the server's own GEMINI_API_KEY
+ * (on AI Studio it is a stable server-side secret). Empty = not available yet.
+ */
+function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  return Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+}
+
+export function envSecret(): string {
+  const a = process.env.APP_SECRET || '';
+  if (a.length >= 16) return a;
+  return process.env.GEMINI_API_KEY || '';
+}
+
+/**
+ * Loads settings once at startup. Returns true when they were created now (first run).
+ * With firebase-applet-config.json (AI Studio Firebase integration) the settings live in ONE Firestore
+ * document, soundai/settings, as a single AES-256-GCM blob: unreadable and unforgeable without the
+ * server's secret, so it is safe even though the Firestore web config is public.
+ */
+export async function initStore(adminPassword: string | undefined, encryptFn?: (s: string) => string, decryptFn?: (s: string) => string): Promise<boolean> {
   let stored: Partial<Settings> | null = null;
-  if (USE_FIRESTORE) {
+  if (USE_FIRESTORE && encryptFn && decryptFn) {
     try {
-      const { Firestore } = await import('@google-cloud/firestore');
-      // On AI Studio the Firebase integration writes firebase-applet-config.json (projectId + database id).
-      const cfg = fs.existsSync(APPLET_CONFIG) ? JSON.parse(fs.readFileSync(APPLET_CONFIG, 'utf8')) : {};
-      const db = new Firestore({
-        ...(cfg.projectId ? { projectId: cfg.projectId } : {}),
-        ...(cfg.firestoreDatabaseId ? { databaseId: cfg.firestoreDatabaseId } : {}),
-      });
-      fsDoc = db.collection('soundai').doc('settings');
-      const snap = await fsDoc.get();
-      if (snap.exists) stored = snap.data();
+      const cfg = JSON.parse(fs.readFileSync(APPLET_CONFIG, 'utf8'));
+      const { initializeApp } = await import('firebase/app');
+      const { initializeFirestore, doc, getDoc, setDoc } = await import('firebase/firestore');
+      const fbApp = initializeApp(cfg);
+      // Long polling works through proxies that block gRPC streams.
+      const db = initializeFirestore(fbApp, { experimentalForceLongPolling: true }, cfg.firestoreDatabaseId || '(default)');
+      const ref = doc(db, 'soundai', 'settings');
+      remote = {
+        save: async (data: Settings) => { await withTimeout(setDoc(ref, { blob: encryptFn(JSON.stringify(data)), at: Date.now() }), 15000, 'Firestore write timed out'); },
+      };
+      const snap = await withTimeout(getDoc(ref), 15000, 'Firestore read timed out');
+      const blob = snap.exists() ? (snap.data() as { blob?: string }).blob : undefined;
+      if (blob) {
+        try { stored = JSON.parse(decryptFn(blob)); }
+        catch { console.error('Stored settings could not be decrypted (secret changed or data tampered). Starting fresh.'); }
+      }
       console.log('Settings storage: Firestore');
     } catch (e) {
       console.error('Firestore not reachable, falling back to a local file:', e instanceof Error ? e.message : e);
+      remote = null;
       USE_FIRESTORE = false;
     }
+  } else {
+    USE_FIRESTORE = false;
   }
   if (!USE_FIRESTORE && fs.existsSync(FILE)) {
     stored = JSON.parse(fs.readFileSync(FILE, 'utf8'));
@@ -101,10 +129,10 @@ export async function initStore(adminPassword: string | undefined): Promise<bool
   return true;
 }
 
-/** APP_SECRET from the environment, or a random one kept in the settings (created once). */
+/** APP_SECRET / server key, or (local file mode only) a random one kept in the settings. */
 export function resolveSecret(): string {
-  const env = process.env.APP_SECRET || '';
-  if (env.length >= 16) return env;
+  const env = envSecret();
+  if (env) return env;
   const s = getSettings();
   if (s.appSecret) return s.appSecret;
   const appSecret = randomToken(32);
@@ -118,8 +146,8 @@ export function getSettings(): Settings {
 }
 
 async function persist(s: Settings) {
-  if (USE_FIRESTORE) {
-    await fsDoc.set(JSON.parse(JSON.stringify(s)));
+  if (USE_FIRESTORE && remote) {
+    await remote.save(s);
     return;
   }
   fs.mkdirSync(DATA_DIR, { recursive: true });

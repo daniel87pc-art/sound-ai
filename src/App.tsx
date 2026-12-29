@@ -309,8 +309,8 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button type="button" onClick={insertPause} className="h-9 rounded-[10px] border border-field bg-white px-3 text-sm">הוסף הפסקה ‖</button>
                   {prefs.robot && (
-                    <button type="button" onClick={doHumanize} disabled={!text.trim() || !!busy} className="flex h-9 items-center gap-1.5 rounded-[10px] bg-accent-soft px-3 text-sm font-semibold text-accent">
-                      <SparkIcon />{busy === 'human' ? 'משכתב…' : 'האנש טקסט'}
+                    <button type="button" onClick={doHumanize} title="מנסח את הטקסט מחדש לעברית מדוברת, חמה וקצרה – כדי שיישמע כמו אדם ולא כמו הודעה כתובה" disabled={!text.trim() || !!busy} className="flex h-9 items-center gap-1.5 rounded-[10px] bg-accent-soft px-3 text-sm font-semibold text-accent">
+                      <SparkIcon />{busy === 'human' ? 'מנסח…' : 'נסח לדיבור טבעי'}
                     </button>
                   )}
                   <Segmented label="מצב" value={prefs.robot ? 'robot' : 'plain'} onChange={(v) => setPrefs({ robot: v === 'robot' })}

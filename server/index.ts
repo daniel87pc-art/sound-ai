@@ -3,7 +3,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import fs from 'node:fs';
 import path from 'node:path';
 import { initSecret, encrypt, decrypt, verifyPassword, hashPassword, signToken, verifyToken, randomToken, safeEqual } from './crypto.js';
-import { initStore, resolveSecret, getSettings, updateSettings, consumeQuota, refundQuota, usageToday, type AccessMode } from './store.js';
+import { initStore, resolveSecret, envSecret, getSettings, updateSettings, consumeQuota, refundQuota, usageToday, type AccessMode } from './store.js';
 import { synthesize, humanize, applyDictionary, pausesToText, ApiError } from './gemini.js';
 import { listVoices, synthesizeEleven, elevenCredits } from './eleven.js';
 
@@ -265,8 +265,11 @@ app.use('/api', (_req, res) => fail(res, 404, 'NOT_FOUND', 'לא נמצא.'));
 
 // ---------- client ----------
 async function start() {
-  const firstRun = await initStore(process.env.ADMIN_PASSWORD);
-  initSecret(resolveSecret());
+  // The secret must exist before an encrypted remote store can be read.
+  const early = envSecret();
+  if (early) initSecret(early);
+  const firstRun = await initStore(process.env.ADMIN_PASSWORD, early ? encrypt : undefined, early ? decrypt : undefined);
+  if (!early) initSecret(resolveSecret());
   // The initial password is now stored only as a hash; remove the plain copy from a local .env.
   if (firstRun && fs.existsSync('.env') && /^ADMIN_PASSWORD=.+$/m.test(fs.readFileSync('.env', 'utf8'))) {
     const env = fs.readFileSync('.env', 'utf8').replace(/^ADMIN_PASSWORD=.*$/m, 'ADMIN_PASSWORD=');

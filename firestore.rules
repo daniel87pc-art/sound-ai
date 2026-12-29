@@ -1,0 +1,14 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Only the Sound AI settings document. Its content is one AES-256-GCM blob written by the server:
+    // unreadable and unforgeable without the server secret. Everything else is closed.
+    match /soundai/settings {
+      allow read: if true;
+      allow write: if request.resource.data.keys().hasOnly(["blob", "at"]) && request.resource.data.blob is string && request.resource.data.blob.size() < 200000;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

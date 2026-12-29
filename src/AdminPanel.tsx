@@ -213,7 +213,7 @@ function Settings({ onLogout }: { onLogout: () => void }) {
       {tab === 'advanced' && (
         <div className="grid gap-3 md:grid-cols-2">
           <Box title="מודלים">
-            {([['ttsModel', 'דיבור (Gemini)'], ['elevenModel', 'דיבור (ElevenLabs)'], ['textModel', 'טקסט (האנשה)']] as const).map(([f, label]) => (
+            {([['ttsModel', 'דיבור (Gemini)'], ['elevenModel', 'דיבור (ElevenLabs)'], ['textModel', 'טקסט (ניסוח לדיבור)']] as const).map(([f, label]) => (
               <div key={f} className="flex items-center gap-2">
                 <label htmlFor={f} className="w-32 flex-none text-sm">{label}</label>
                 <input id={f} dir="ltr" value={s[f]} onChange={(e) => setS({ ...s, [f]: e.target.value })} onBlur={() => patch({ [f]: s[f] } as Partial<AdminSettings>)}
