@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { api, type Engine } from './api';
-import { render, duration, type Finish } from './audio';
+import { render, exportAudio, duration, type Finish, type Format } from './audio';
 import { toVersions, stamp, type Version } from './App';
 import { Card, Segmented, Wave, PlayIcon, PauseIcon, DownIcon } from './ui';
 import { makeZip, downloadBlob } from './zip';
@@ -13,8 +13,8 @@ function splitText(t: string, mode: Split): string[] {
   return parts.map((p) => p.trim()).filter(Boolean);
 }
 
-export function Batch({ voiceLabel, engine, finish, generateBody, play, playing, progress, onError, onPending }: {
-  voiceLabel: string; engine: Engine; finish: Finish;
+export function Batch({ voiceLabel, engine, finish, format, onFormat, generateBody, play, playing, progress, onError, onPending }: {
+  voiceLabel: string; engine: Engine; finish: Finish; format: Format; onFormat: (f: Format) => void;
   generateBody: (t: string, count: number) => unknown;
   play: (id: string, url: string) => void; playing: string | null; progress: number;
   onError: (e: unknown) => void; onPending: (v: boolean) => void;
@@ -28,7 +28,7 @@ export function Batch({ voiceLabel, engine, finish, generateBody, play, playing,
 
   const pieces = useMemo(() => splitText(input, split), [input, split]);
   const multiLine = pieces.filter((p) => p.includes('\n')).length;
-  const fileName = (i: number) => `${(prefix.trim() || 'file').replace(/[^\w\u0590-\u05FF-]+/g, '_')}_${String(i + 1).padStart(2, '0')}.wav`;
+  const fileName = (i: number) => `${(prefix.trim() || 'file').replace(/[^\w\u0590-\u05FF-]+/g, '_')}_${String(i + 1).padStart(2, '0')}.${format}`;
   const done = rows.filter((r) => r.status === 'ok').length;
   const checked = rows.filter((r) => r.checked && r.v);
 
@@ -61,9 +61,11 @@ export function Batch({ voiceLabel, engine, finish, generateBody, play, playing,
   };
 
   const finished = (v: Version) => render(v.src, finish);
-  const downloadOne = (r: Row, i: number) => { if (r.v) { downloadBlob(finished(r.v), fileName(i)); } };
+  const downloadOne = async (r: Row, i: number) => { if (r.v) downloadBlob(await exportAudio(r.v.src, finish, format), fileName(i)); };
   const downloadZip = async () => {
-    const files = rows.map((r, i) => ({ r, i })).filter(({ r }) => r.checked && r.v).map(({ r, i }) => ({ name: fileName(i), blob: finished(r.v!) }));
+    const picked = rows.map((r, i) => ({ r, i })).filter(({ r }) => r.checked && r.v);
+    const files: { name: string; blob: Blob }[] = [];
+    for (const { r, i } of picked) files.push({ name: fileName(i), blob: await exportAudio(r.v!.src, finish, format) });
     if (!files.length) return;
     const map = rows.map((r, i) => `${fileName(i)}\t${r.text.replace(/\s+/g, ' ')}`).join('\r\n');
     files.push({ name: 'files.txt', blob: new Blob(['\ufeff' + map], { type: 'text/plain' }) });
@@ -90,7 +92,7 @@ export function Batch({ voiceLabel, engine, finish, generateBody, play, playing,
         <div className="flex items-center gap-2">
           <label htmlFor="prefix" className="flex-none text-[13px] text-muted">שם קבצים</label>
           <input id="prefix" dir="ltr" value={prefix} onChange={(e) => setPrefix(e.target.value)} className="h-9 min-w-0 flex-1 rounded-lg border border-field px-2.5 text-sm" />
-          <span dir="ltr" className="flex-none text-xs text-muted">_01.wav</span>
+          <span dir="ltr" className="flex-none text-xs text-muted">_01.{format}</span>
         </div>
         {running
           ? <button type="button" onClick={() => { stopRef.current = true; }} className="h-12 rounded-2xl border border-[#F3C2BA] bg-white text-base font-semibold text-[#B4321F]">עצור אחרי הקובץ הנוכחי</button>
@@ -106,6 +108,7 @@ export function Batch({ voiceLabel, engine, finish, generateBody, play, playing,
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={allChecked} onChange={(e) => setRows((rs) => rs.map((r) => ({ ...r, checked: e.target.checked })))} className="h-[18px] w-[18px] accent-[#3D3BD9]" />סמן הכול
           </label>
+          <Segmented label="פורמט" value={format} onChange={onFormat} options={[{ value: 'mp3', label: 'MP3' }, { value: 'wav', label: 'WAV' }]} />
           <button type="button" onClick={downloadZip} disabled={!checked.length} className="flex h-10 items-center gap-2 rounded-xl bg-ink px-4 text-sm font-semibold text-white"><DownIcon />הורד {checked.length || ''} כ-ZIP</button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">

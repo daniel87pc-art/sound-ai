@@ -108,13 +108,41 @@ export function encodeWav(x: Float32Array, rate: number): Blob {
 
 export interface Finish { speed: number; gainDb: number; trim: boolean; normalize: boolean }
 
-export function render(src: { data: Float32Array; rate: number }, f: Finish): Blob {
+function processed(src: { data: Float32Array; rate: number }, f: Finish): Float32Array {
   let x = src.data;
   if (f.trim) x = trimSilence(x, src.rate);
   x = timeStretch(x, f.speed);
   x = applyGainDb(x, f.gainDb);
   if (f.normalize) x = normalizePeak(x);
-  return encodeWav(x, src.rate);
+  return x;
+}
+
+export function render(src: { data: Float32Array; rate: number }, f: Finish): Blob {
+  return encodeWav(processed(src, f), src.rate);
+}
+
+export type Format = 'wav' | 'mp3';
+
+/** MP3 at 128 kbps mono, encoded in the browser (no server, no credits). */
+export async function encodeMp3(x: Float32Array, rate: number): Promise<Blob> {
+  const { Mp3Encoder } = await import('@breezystack/lamejs');
+  const enc = new Mp3Encoder(1, rate, 128);
+  const pcm = new Int16Array(x.length);
+  for (let i = 0; i < x.length; i++) { const s = Math.max(-1, Math.min(1, x[i])); pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
+  const parts: BlobPart[] = [];
+  for (let i = 0; i < pcm.length; i += 1152) {
+    const out = enc.encodeBuffer(pcm.subarray(i, i + 1152));
+    if (out.length) parts.push(new Uint8Array(out));
+  }
+  const end = enc.flush();
+  if (end.length) parts.push(new Uint8Array(end));
+  return new Blob(parts, { type: 'audio/mpeg' });
+}
+
+/** The finished file in the chosen format. */
+export async function exportAudio(src: { data: Float32Array; rate: number }, f: Finish, format: Format): Promise<Blob> {
+  const x = processed(src, f);
+  return format === 'mp3' ? encodeMp3(x, src.rate) : encodeWav(x, src.rate);
 }
 
 /** 48 bar heights (0..1) for drawing a waveform. */

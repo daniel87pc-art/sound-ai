@@ -38,21 +38,29 @@ const FILE = path.join(DATA_DIR, 'settings.json');
 let cache: Settings | null = null;
 let remote: { save: (s: Settings) => Promise<void> } | null = null;
 
+/**
+ * Defaults. On hosts that reset their disk (AI Studio), the important values can be fixed with
+ * environment secrets, so they survive every restart:
+ * SYSTEM_ENABLED=false, ACCESS_MODE=team|all|none, TEAM_CODE, DAILY_LIMIT, PUBLIC_URL, TTS_MODEL, ELEVEN_MODEL.
+ */
 function defaults(adminPassword: string | undefined): Settings {
+  const env = process.env;
+  const access = ['team', 'all', 'none'].includes(env.ACCESS_MODE || '') ? (env.ACCESS_MODE as AccessMode) : 'team';
+  const limit = Number(env.DAILY_LIMIT);
   return {
-    enabled: true,
-    access: 'team',
-    teamToken: randomToken(),
-    dailyLimit: 300,
+    enabled: (env.SYSTEM_ENABLED || '').toLowerCase() !== 'false',
+    access,
+    teamToken: env.TEAM_CODE || randomToken(6).replace(/[-_]/g, 'x').slice(0, 8).toUpperCase(),
+    dailyLimit: Number.isFinite(limit) && limit >= 0 && env.DAILY_LIMIT !== undefined ? Math.floor(limit) : 300,
     usage: { date: today(), count: 0 },
     keys: { gemini: null, elevenlabs: null },
     // Empty hash = no admin yet: the first visit to the settings asks to create the password.
     adminHash: adminPassword ? hashPassword(adminPassword) : '',
     tokenVersion: 1,
-    ttsModel: 'gemini-3.1-flash-tts-preview',
-    elevenModel: 'eleven_v3',
+    ttsModel: env.TTS_MODEL || 'gemini-3.1-flash-tts-preview',
+    elevenModel: env.ELEVEN_MODEL || 'eleven_v3',
     textModel: 'gemini-3.8-flash',
-    publicUrl: '',
+    publicUrl: env.PUBLIC_URL || '',
     dictionary: [],
     schema: 2,
   };

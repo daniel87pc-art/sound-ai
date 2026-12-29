@@ -34,7 +34,8 @@ function systemKey(kind: 'gemini' | 'elevenlabs'): string | null {
   if (enc) {
     try { return decrypt(enc); } catch { return null; }
   }
-  if (kind === 'gemini') return process.env.GEMINI_API_KEY || null;
+  // SOUNDAI_GEMINI_KEY (a Secret the owner adds) comes before the key the host injects.
+  if (kind === 'gemini') return process.env.SOUNDAI_GEMINI_KEY || process.env.GEMINI_API_KEY || null;
   return process.env.ELEVENLABS_API_KEY || null;
 }
 
@@ -99,6 +100,8 @@ function apiErr(res: Response, e: unknown) {
   if (e instanceof ApiError) {
     const msg: Record<string, string> = {
       QUOTA: 'המכסה של מפתח ה-API נגמרה לעכשיו. נסה שוב מאוחר יותר.',
+      QUOTA_MIN: 'יותר מדי בקשות בדקה האחרונה למפתח הזה. חכה כדקה ונסה שוב (או צור גרסה אחת בכל פעם).',
+      QUOTA_DAY: 'המכסה היומית של המפתח הזה נגמרה (מפתח חינמי). היא מתאפסת מחר, או שימוש במפתח בתשלום מסיר את המגבלה.',
       BAD_KEY: 'מפתח ה-API לא תקין או חסום.',
       BAD_MODEL: 'המודל שהוגדר לא קיים. בדוק את שם המודל בהגדרות > מתקדם.',
       SAFETY: 'התוכן נחסם מסיבות בטיחות.',
@@ -155,11 +158,19 @@ app.post('/api/generate', requireEnabled, async (req, res) => {
         apiKey: k.key, voiceId: voice, text, model: s.elevenModel,
         stability: Number(req.body?.stability ?? 0.45), similarity: Number(req.body?.similarity ?? 0.8), style: Number(req.body?.exaggeration ?? 0.2),
       });
-    const results = await Promise.allSettled(Array.from({ length: count }, one));
-    const ok = results.filter((r): r is PromiseFulfilledResult<Buffer> => r.status === 'fulfilled');
+    // One after another, not in parallel: free keys allow only a few requests per minute.
+    const ok: Buffer[] = [];
+    let firstErr: unknown = null;
+    for (let i = 0; i < count; i++) {
+      try { ok.push(await one()); }
+      catch (e) { firstErr = firstErr || e; if (e instanceof ApiError && /^QUOTA|BAD_KEY|SAFETY/.test(e.code)) break; }
+    }
     if (k.counted) refundQuota(count - ok.length);
-    if (!ok.length) throw (results[0] as PromiseRejectedResult).reason;
-    res.json({ versions: ok.map((r) => r.value.toString('base64')), mime: engine === 'gemini' ? 'audio/wav' : 'audio/mpeg' });
+    if (!ok.length) throw firstErr;
+    res.json({
+      versions: ok.map((b) => b.toString('base64')), mime: engine === 'gemini' ? 'audio/wav' : 'audio/mpeg',
+      note: ok.length < count ? `נוצרו ${ok.length} מתוך ${count} גרסאות – המכסה של המפתח הגבילה את השאר.` : undefined,
+    });
   } catch (e) { apiErr(res, e); }
 });
 

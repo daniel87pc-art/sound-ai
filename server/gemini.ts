@@ -65,6 +65,8 @@ export function pausesToText(text: string): string {
 const FALLBACK_TTS = ['gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-preview-tts', 'gemini-3.8-flash-tts'];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const transient = (e: unknown) => e instanceof ApiError && (e.status === 503 || e.status === 500 || /high demand|overloaded|unavailable/i.test(e.message));
+// Each model has its own free quota, so a 429 on one model is a reason to try the next one.
+const quota = (e: unknown) => e instanceof ApiError && e.code === 'QUOTA';
 
 export async function synthesize(opts: { apiKey: string; model: string; text: string; voice: string; style: string }): Promise<Buffer> {
   const models = [opts.model, ...FALLBACK_TTS.filter((m) => m !== opts.model)];
@@ -74,7 +76,8 @@ export async function synthesize(opts: { apiKey: string; model: string; text: st
       return await synthesizeOnce({ ...opts, model: models[i] });
     } catch (e) {
       last = e;
-      const tryNext = transient(e) || (e instanceof ApiError && e.code === 'BAD_MODEL');
+      if (e instanceof ApiError) console.warn(`[tts] ${models[i]} -> ${e.status} ${e.code}: ${e.message.slice(0, 200)}`);
+      const tryNext = transient(e) || quota(e) || (e instanceof ApiError && e.code === 'BAD_MODEL');
       if (!tryNext) throw e;
       // Same model once more after a short pause, then move to the next model.
       if (i === 0 && transient(e)) {
@@ -84,6 +87,11 @@ export async function synthesize(opts: { apiKey: string; model: string; text: st
     }
   }
   if (transient(last)) throw new ApiError(503, 'busy', 'BUSY');
+  if (quota(last)) {
+    const m = (last as ApiError).message;
+    const daily = /per.?day|PerDay|daily/i.test(m);
+    throw new ApiError(429, m, daily ? 'QUOTA_DAY' : 'QUOTA_MIN');
+  }
   throw last;
 }
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, captureTeamToken, local, HttpError, type Status, type Engine, type SavedStyle } from './api';
-import { b64ToBytes, decode, render, peaks, duration, type Finish } from './audio';
+import { b64ToBytes, decode, render, exportAudio, peaks, duration, type Finish, type Format } from './audio';
 import { GEMINI_VOICES, GENDER_LABEL, fromEleven, type Voice } from './voices';
 import { VoicePicker } from './VoicePicker';
 import { AdminPanel, clientLink } from './AdminPanel';
@@ -15,13 +15,13 @@ export interface Version { id: string; src: { data: Float32Array; rate: number }
 export interface Prefs {
   engine: Engine; geminiVoice: string; elevenVoice: string; elevenVoiceLabel: string;
   style: string; count: number; trim: boolean; normalize: boolean; speed: number; gainDb: number; robot: boolean;
-  stability: number; similarity: number; exaggeration: number;
+  stability: number; similarity: number; exaggeration: number; format: Format;
 }
 
 const DEFAULT_PREFS: Prefs = {
   engine: 'gemini', geminiVoice: 'Sulafat', elevenVoice: '', elevenVoiceLabel: '',
   style: 'חם, מחייך, כמו נציג שירות אמיתי', count: 3, trim: true, normalize: true, speed: 1, gainDb: 0, robot: true,
-  stability: 0.45, similarity: 0.8, exaggeration: 0.2,
+  stability: 0.45, similarity: 0.8, exaggeration: 0.2, format: 'mp3',
 };
 const STYLE_CHIPS = ['חם ושירותי', 'רגוע ובטוח', 'שמח ואנרגטי', 'קריין חדשות', 'לאט ובבירור'];
 const SAMPLE = 'שלום! ככה אני נשמע. אשמח לעזור לכם היום.';
@@ -56,8 +56,8 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [showAdmin, setShowAdmin] = useState(false);
   const [showKey, setShowKey] = useState(false);
-  const [compare, setCompare] = useState<'before' | 'after'>('after');
-  const [finishedUrl, setFinishedUrl] = useState<string | null>(null);
+  // Finished (speed/volume applied) copy of every version: the play buttons play these.
+  const [finishedUrls, setFinishedUrls] = useState<Record<string, string>>({});
   const [pendingDownload, setPendingDownload] = useState(false);
   const [playing, setPlaying] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -125,15 +125,21 @@ export default function App() {
   const finish: Finish = { speed: prefs.speed, gainDb: prefs.gainDb, trim: prefs.trim, normalize: prefs.normalize };
   const sel = versions.find((v) => v.id === selected) || null;
   useEffect(() => {
-    if (!sel) { setFinishedUrl(null); return; }
+    if (!versions.length) { setFinishedUrls({}); return; }
     const t = setTimeout(() => {
-      const url = URL.createObjectURL(render(sel.src, finish));
-      setFinishedUrl((old) => { if (old) URL.revokeObjectURL(old); return url; });
+      const next: Record<string, string> = {};
+      for (const v of versions) next[v.id] = URL.createObjectURL(render(v.src, finish));
+      setFinishedUrls((old) => { Object.values(old).forEach((u) => URL.revokeObjectURL(u)); return next; });
+      // Keep playing the same version, at the same spot, with the new settings.
       const a = audioRef.current;
-      if (a && playing === 'final' && !a.paused) { const p = a.currentTime / (a.duration || 1); a.src = url; a.onloadedmetadata = () => { a.currentTime = p * a.duration; a.play(); }; }
+      if (a && playing && next[playing] && !a.paused) {
+        const p = a.currentTime / (a.duration || 1);
+        a.src = next[playing];
+        a.onloadedmetadata = () => { a.currentTime = p * a.duration; a.play(); a.onloadedmetadata = null; };
+      }
     }, 140);
     return () => clearTimeout(t);
-  }, [sel?.id, prefs.speed, prefs.gainDb, prefs.trim, prefs.normalize]);
+  }, [versions, prefs.speed, prefs.gainDb, prefs.trim, prefs.normalize]);
 
   // ---------- generation ----------
   const voiceId = prefs.engine === 'gemini' ? prefs.geminiVoice : prefs.elevenVoice;
@@ -154,9 +160,11 @@ export default function App() {
     if (!voiceId) { setError('בחר קול מהרשימה.'); return; }
     setBusy('gen'); setError('');
     try {
-      const list = await toVersions(await api('/api/generate', { body: generateBody(text, prefs.count) }));
+      const r = await api<{ versions: string[]; mime: string; note?: string }>('/api/generate', { body: generateBody(text, prefs.count) });
+      const list = await toVersions(r);
       versions.forEach((v) => URL.revokeObjectURL(v.url));
-      setVersions(list); setSelected(list[0]?.id || null); setCompare('after'); setPendingDownload(true);
+      setVersions(list); setSelected(list[0]?.id || null); setPendingDownload(true);
+      if (r.note) setError(r.note);
     } catch (e) { handleErr(e); } finally { setBusy(null); }
   };
 
@@ -188,9 +196,11 @@ export default function App() {
   };
 
   const download = async () => {
-    if (!finishedUrl) return;
-    downloadBlob(await (await fetch(finishedUrl)).blob(), `sound-ai-${stamp()}.wav`);
-    setPendingDownload(false);
+    if (!sel) return;
+    try {
+      downloadBlob(await exportAudio(sel.src, finish, prefs.format), `sound-ai-${stamp()}.${prefs.format}`);
+      setPendingDownload(false);
+    } catch { setError('ההמרה לקובץ נכשלה. נסה WAV.'); }
   };
 
   const toggleFav = (id: string) => setFavs((f) => { const n = f.includes(id) ? f.filter((x) => x !== id) : [id, ...f]; local.setFavs(n); return n; });
@@ -299,7 +309,7 @@ export default function App() {
       <main className="flex min-h-0 flex-1 flex-col gap-4 p-3 sm:p-4 lg:flex-row">
         {settingsPanel}
         {view === 'batch' ? (
-          <Batch voiceLabel={currentVoice?.label || prefs.elevenVoiceLabel} engine={prefs.engine} finish={finish} generateBody={generateBody}
+          <Batch voiceLabel={currentVoice?.label || prefs.elevenVoiceLabel} engine={prefs.engine} finish={finish} format={prefs.format} onFormat={(f) => setPrefs({ format: f })} generateBody={generateBody}
             play={play} playing={playing} progress={progress} onError={handleErr} onPending={setPendingDownload} />
         ) : (
           <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
@@ -357,7 +367,7 @@ export default function App() {
                             : <button type="button" onClick={() => setSelected(v.id)} className="rounded-lg px-2 py-0.5 font-semibold text-accent hover:bg-accent-soft">בחר</button>}
                         </div>
                         <div className="flex items-center gap-2">
-                          <button type="button" aria-label={isPlaying ? 'עצור' : 'השמע'} onClick={() => play(v.id, v.url)}
+                          <button type="button" aria-label={isPlaying ? 'עצור' : 'השמע'} onClick={() => play(v.id, finishedUrls[v.id] || v.url)}
                             className={`flex h-9 w-9 flex-none items-center justify-center rounded-full ${on ? 'bg-accent text-white' : 'bg-accent-soft text-accent'}`}>
                             {isPlaying ? <PauseIcon /> : <PlayIcon />}
                           </button>
@@ -372,19 +382,15 @@ export default function App() {
                   <Card className="flex flex-wrap items-center gap-x-5 gap-y-3 p-4">
                     <div className="flex items-center gap-2">
                       <b className="text-[15px]">כיוון עדין</b>
-                      <span className="rounded-full bg-ok-soft px-2 py-0.5 text-xs text-ok">מיד · בלי קרדיטים</span>
+                      <span className="rounded-full bg-ok-soft px-2 py-0.5 text-xs text-ok">חל על כל הגרסאות · ▶ משמיע עם השינוי</span>
                     </div>
                     <div className="grid min-w-[240px] flex-1 grid-cols-2 gap-4">
                       <Slider label="מהירות" value={prefs.speed} min={0.8} max={1.2} step={0.01} show={`${prefs.speed.toFixed(2)}×`} onChange={(v) => setPrefs({ speed: v })} />
                       <Slider label="עוצמה" value={prefs.gainDb} min={-6} max={6} step={0.5} show={`${prefs.gainDb > 0 ? '+' : ''}${prefs.gainDb}dB`} onChange={(v) => setPrefs({ gainDb: v })} />
                     </div>
                     <div className="flex items-center gap-2">
-                      <Segmented label="לפני או אחרי" value={compare} onChange={setCompare} options={[{ value: 'before', label: 'לפני' }, { value: 'after', label: 'אחרי' }]} />
-                      <button type="button" aria-label="השמע" onClick={() => (compare === 'before' ? play('before', sel.url) : finishedUrl && play('final', finishedUrl))}
-                        className="flex h-10 w-10 items-center justify-center rounded-full bg-accent text-white">
-                        {playing === 'final' || playing === 'before' ? <PauseIcon /> : <PlayIcon />}
-                      </button>
-                      <button type="button" onClick={download} disabled={!finishedUrl} className="flex h-10 items-center gap-2 rounded-xl bg-ink px-4 text-sm font-semibold text-white"><DownIcon />הורד WAV</button>
+                      <Segmented label="פורמט" value={prefs.format} onChange={(f) => setPrefs({ format: f })} options={[{ value: 'mp3', label: 'MP3' }, { value: 'wav', label: 'WAV' }]} />
+                      <button type="button" onClick={download} className="flex h-10 items-center gap-2 rounded-xl bg-ink px-4 text-sm font-semibold text-white"><DownIcon />הורד גרסה נבחרת</button>
                     </div>
                   </Card>
                 )}
