@@ -19,8 +19,10 @@ export interface Settings {
   textModel: string;
   publicUrl: string;
   dictionary: PronEntry[];
+  elevenModel: string;
   /** Used only when no APP_SECRET env var is set (for example on AI Studio hosting). */
   appSecret?: string;
+  schema?: number;
 }
 
 /**
@@ -28,7 +30,8 @@ export interface Settings {
  * Local: a JSON file under ./data. Cloud Run (STORE=firestore): one Firestore document.
  * Cloud Run runs a single instance (--max-instances 1), so the in-memory copy is the truth.
  */
-const USE_FIRESTORE = process.env.STORE === 'firestore';
+const APPLET_CONFIG = path.resolve(process.cwd(), 'firebase-applet-config.json');
+let USE_FIRESTORE = process.env.STORE === 'firestore' || fs.existsSync(APPLET_CONFIG);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const FILE = path.join(DATA_DIR, 'settings.json');
 
@@ -46,10 +49,12 @@ function defaults(adminPassword: string | undefined): Settings {
     // Empty hash = no admin yet: the first visit to the settings asks to create the password.
     adminHash: adminPassword ? hashPassword(adminPassword) : '',
     tokenVersion: 1,
-    ttsModel: 'gemini-3.8-flash-tts',
+    ttsModel: 'gemini-3.1-flash-tts-preview',
+    elevenModel: 'eleven_v3',
     textModel: 'gemini-3.8-flash',
     publicUrl: '',
     dictionary: [],
+    schema: 2,
   };
 }
 
@@ -62,15 +67,33 @@ export function today(): string {
 export async function initStore(adminPassword: string | undefined): Promise<boolean> {
   let stored: Partial<Settings> | null = null;
   if (USE_FIRESTORE) {
-    const { Firestore } = await import('@google-cloud/firestore');
-    fsDoc = new Firestore().collection('soundai').doc('settings');
-    const snap = await fsDoc.get();
-    if (snap.exists) stored = snap.data();
-  } else if (fs.existsSync(FILE)) {
+    try {
+      const { Firestore } = await import('@google-cloud/firestore');
+      // On AI Studio the Firebase integration writes firebase-applet-config.json (projectId + database id).
+      const cfg = fs.existsSync(APPLET_CONFIG) ? JSON.parse(fs.readFileSync(APPLET_CONFIG, 'utf8')) : {};
+      const db = new Firestore({
+        ...(cfg.projectId ? { projectId: cfg.projectId } : {}),
+        ...(cfg.firestoreDatabaseId ? { databaseId: cfg.firestoreDatabaseId } : {}),
+      });
+      fsDoc = db.collection('soundai').doc('settings');
+      const snap = await fsDoc.get();
+      if (snap.exists) stored = snap.data();
+      console.log('Settings storage: Firestore');
+    } catch (e) {
+      console.error('Firestore not reachable, falling back to a local file:', e instanceof Error ? e.message : e);
+      USE_FIRESTORE = false;
+    }
+  }
+  if (!USE_FIRESTORE && fs.existsSync(FILE)) {
     stored = JSON.parse(fs.readFileSync(FILE, 'utf8'));
   }
   if (stored) {
     cache = { ...defaults(undefined), ...stored } as Settings;
+    if ((cache.schema || 1) < 2) {
+      // v2: back to the TTS model of the previous system (better Hebrew).
+      cache = { ...cache, ttsModel: 'gemini-3.1-flash-tts-preview', schema: 2 };
+      await persist(cache);
+    }
     return false;
   }
   cache = defaults(adminPassword);

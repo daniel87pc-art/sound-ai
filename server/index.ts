@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { initSecret, encrypt, decrypt, verifyPassword, hashPassword, signToken, verifyToken, randomToken, safeEqual } from './crypto.js';
 import { initStore, resolveSecret, getSettings, updateSettings, consumeQuota, refundQuota, usageToday, type AccessMode } from './store.js';
-import { synthesize, humanize, prepareText, ApiError } from './gemini.js';
+import { synthesize, humanize, applyDictionary, pausesToText, ApiError } from './gemini.js';
+import { listVoices, synthesizeEleven, elevenCredits } from './eleven.js';
 
 const DEV = process.argv.includes('--dev');
 const PORT = Number(process.env.PORT) || 3000;
 const ADMIN_TTL = 30 * 24 * 3600 * 1000; // admin browser is remembered for 30 days
-
+type Engine = 'gemini' | 'eleven';
 
 const app = express();
 app.disable('x-powered-by');
@@ -19,12 +20,22 @@ app.use(express.json({ limit: '1mb' }));
 // ---------- helpers ----------
 const isAdmin = (req: Request) => verifyToken(req.header('x-admin-token') || undefined, getSettings().tokenVersion);
 
+/** ADMIN_PASSWORD from the environment (AI Studio: Settings > Secrets) always works, even if storage was reset. */
+const envPassword = () => process.env.ADMIN_PASSWORD || '';
+const hasAdminPassword = () => !!getSettings().adminHash || !!envPassword();
+function checkPassword(p: string): boolean {
+  if (envPassword() && safeEqual(p, envPassword())) return true;
+  const h = getSettings().adminHash;
+  return !!h && verifyPassword(p, h);
+}
+
 function systemKey(kind: 'gemini' | 'elevenlabs'): string | null {
   const enc = getSettings().keys[kind];
   if (enc) {
     try { return decrypt(enc); } catch { return null; }
   }
-  return kind === 'gemini' ? process.env.GEMINI_API_KEY || null : null;
+  if (kind === 'gemini') return process.env.GEMINI_API_KEY || null;
+  return process.env.ELEVENLABS_API_KEY || null;
 }
 
 /** May this request use the system (owner's) keys? */
@@ -63,7 +74,7 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
 const attempts = new Map<string, { n: number; until: number }>();
 function loginBlocked(ip: string): boolean {
   const a = attempts.get(ip);
-  return !!a && a.n >= 5 && a.until > Date.now();
+  return !!a && a.n >= 8 && a.until > Date.now();
 }
 function loginFailed(ip: string) {
   const a = attempts.get(ip);
@@ -71,16 +82,17 @@ function loginFailed(ip: string) {
   attempts.set(ip, { n: fresh ? 1 : a!.n + 1, until: Date.now() + 10 * 60 * 1000 });
 }
 
-/** Resolves which Gemini key to use for this request. */
-function resolveGeminiKey(req: Request, res: Response, units: number): { key: string; system: boolean; counted: boolean } | null {
-  const own = (req.header('x-user-key-gemini') || '').trim();
-  if (own) return { key: own, system: false, counted: false };
-  if (!canUseSystem(req)) { fail(res, 402, 'NEED_KEY', 'כדי לייצר, יש להזין מפתח API משלך.'); return null; }
-  const key = systemKey('gemini');
-  if (!key) { fail(res, 402, 'NEED_KEY', 'לא הוגדר מפתח מערכת. יש להזין מפתח API משלך.'); return null; }
+/** Resolves which key to use: the user's own key first, then the system key (if allowed). */
+function resolveKey(engine: Engine, req: Request, res: Response, units: number): { key: string; counted: boolean } | null {
+  const own = (req.header(engine === 'gemini' ? 'x-user-key-gemini' : 'x-user-key-eleven') || '').trim();
+  if (own) return { key: own, counted: false };
+  const label = engine === 'gemini' ? 'Gemini' : 'ElevenLabs';
+  if (!canUseSystem(req)) { fail(res, 402, 'NEED_KEY', `כדי לייצר ב-${label}, יש להזין מפתח API משלך.`); return null; }
+  const key = systemKey(engine === 'gemini' ? 'gemini' : 'elevenlabs');
+  if (!key) { fail(res, 402, 'NEED_KEY', `לא הוגדר מפתח ${label} במערכת. אפשר להזין מפתח משלך.`); return null; }
   const admin = isAdmin(req);
   if (!admin && !consumeQuota(units)) { fail(res, 429, 'DAILY_LIMIT', 'הגעת למגבלת השימוש היומית במפתחות המערכת.'); return null; }
-  return { key, system: true, counted: !admin && units > 0 };
+  return { key, counted: !admin && units > 0 };
 }
 
 function apiErr(res: Response, e: unknown) {
@@ -88,8 +100,10 @@ function apiErr(res: Response, e: unknown) {
     const msg: Record<string, string> = {
       QUOTA: 'המכסה של מפתח ה-API נגמרה לעכשיו. נסה שוב מאוחר יותר.',
       BAD_KEY: 'מפתח ה-API לא תקין או חסום.',
+      BAD_MODEL: 'המודל שהוגדר לא קיים. בדוק את שם המודל בהגדרות > מתקדם.',
       SAFETY: 'התוכן נחסם מסיבות בטיחות.',
       NO_AUDIO: 'לא התקבל שמע. נסה שוב או בחר קול אחר.',
+      BUSY: 'שרתי Google עמוסים כרגע. ניסיתי גם מודלים חלופיים – נסה שוב בעוד דקה.',
     };
     return fail(res, e.status >= 400 && e.status < 600 ? e.status : 502, e.code, msg[e.code] || `שגיאה מהשירות: ${e.message}`);
   }
@@ -101,38 +115,51 @@ function apiErr(res: Response, e: unknown) {
 app.get('/api/status', (req, res) => {
   const s = getSettings();
   const admin = isAdmin(req);
+  const sys = s.enabled || admin ? canUseSystem(req) : false;
   res.json({
     enabled: s.enabled,
     isAdmin: admin,
-    canUseSystem: s.enabled || admin ? canUseSystem(req) : false,
-    systemEngines: { gemini: !!systemKey('gemini'), elevenlabs: !!systemKey('elevenlabs') },
+    canUseSystem: sys,
+    systemEngines: { gemini: sys && !!systemKey('gemini'), elevenlabs: sys && !!systemKey('elevenlabs') },
     dictionary: s.dictionary,
     publicUrl: admin ? s.publicUrl : '',
-    needsSetup: !s.adminHash,
+    needsSetup: !hasAdminPassword(),
   });
 });
 
+app.get('/api/eleven/voices', requireEnabled, async (req, res) => {
+  const k = resolveKey('eleven', req, res, 0);
+  if (!k) return;
+  try { res.json({ voices: await listVoices(k.key), credits: await elevenCredits(k.key) }); }
+  catch (e) { apiErr(res, e); }
+});
+
 app.post('/api/generate', requireEnabled, async (req, res) => {
-  const text = String(req.body?.text || '').trim();
-  const voice = String(req.body?.voice || 'Kore');
+  const engine: Engine = req.body?.engine === 'eleven' ? 'eleven' : 'gemini';
+  const raw = String(req.body?.text || '').trim();
+  const voice = String(req.body?.voice || '');
   const style = String(req.body?.style || '').slice(0, 500);
   const count = Math.min(3, Math.max(1, Number(req.body?.count) || 1));
-  if (!text) return fail(res, 400, 'EMPTY', 'אין טקסט ליצירה.');
-  if (text.length > 5000) return fail(res, 400, 'TOO_LONG', 'הטקסט ארוך מדי (עד 5,000 תווים).');
-  if (!/^[A-Za-z]{2,30}$/.test(voice)) return fail(res, 400, 'BAD_VOICE', 'קול לא תקין.');
+  if (!raw) return fail(res, 400, 'EMPTY', 'אין טקסט ליצירה.');
+  if (raw.length > 5000) return fail(res, 400, 'TOO_LONG', 'הטקסט ארוך מדי (עד 5,000 תווים).');
+  if (!/^[A-Za-z0-9]{2,40}$/.test(voice)) return fail(res, 400, 'BAD_VOICE', 'קול לא תקין.');
 
-  const k = resolveGeminiKey(req, res, count);
+  const k = resolveKey(engine, req, res, count);
   if (!k) return;
   const s = getSettings();
+  const text = pausesToText(applyDictionary(raw, s.dictionary));
   try {
-    const prepared = prepareText(text, s.dictionary);
-    const results = await Promise.allSettled(
-      Array.from({ length: count }, () => synthesize({ apiKey: k.key, model: s.ttsModel, text: prepared, voice, style })),
-    );
+    const one = () => engine === 'gemini'
+      ? synthesize({ apiKey: k.key, model: s.ttsModel, text, voice, style })
+      : synthesizeEleven({
+        apiKey: k.key, voiceId: voice, text, model: s.elevenModel,
+        stability: Number(req.body?.stability ?? 0.45), similarity: Number(req.body?.similarity ?? 0.8), style: Number(req.body?.exaggeration ?? 0.2),
+      });
+    const results = await Promise.allSettled(Array.from({ length: count }, one));
     const ok = results.filter((r): r is PromiseFulfilledResult<Buffer> => r.status === 'fulfilled');
     if (k.counted) refundQuota(count - ok.length);
     if (!ok.length) throw (results[0] as PromiseRejectedResult).reason;
-    res.json({ versions: ok.map((r) => r.value.toString('base64')), system: k.system });
+    res.json({ versions: ok.map((r) => r.value.toString('base64')), mime: engine === 'gemini' ? 'audio/wav' : 'audio/mpeg' });
   } catch (e) { apiErr(res, e); }
 });
 
@@ -140,29 +167,27 @@ app.post('/api/humanize', requireEnabled, async (req, res) => {
   const text = String(req.body?.text || '').trim();
   if (!text) return fail(res, 400, 'EMPTY', 'אין טקסט.');
   if (text.length > 5000) return fail(res, 400, 'TOO_LONG', 'הטקסט ארוך מדי.');
-  const k = resolveGeminiKey(req, res, 0);
+  const k = resolveKey('gemini', req, res, 0);
   if (!k) return;
-  try {
-    res.json({ text: await humanize({ apiKey: k.key, model: getSettings().textModel, text }) });
-  } catch (e) { apiErr(res, e); }
+  try { res.json({ text: await humanize({ apiKey: k.key, model: getSettings().textModel, text }) }); }
+  catch (e) { apiErr(res, e); }
 });
 
 // ---------- admin ----------
-/** First visit only: creates the admin password when none exists yet. */
+/** First visit only: creates the admin password when none exists yet. Any password is allowed. */
 app.post('/api/admin/setup', (req, res) => {
-  if (getSettings().adminHash) return fail(res, 409, 'ALREADY_SET', 'כבר הוגדרה סיסמת מנהל.');
+  if (hasAdminPassword()) return fail(res, 409, 'ALREADY_SET', 'כבר הוגדרה סיסמת מנהל.');
   const password = String(req.body?.password || '');
-  if (password.length < 8) return fail(res, 400, 'WEAK', 'הסיסמה חייבת להיות באורך 8 תווים לפחות.');
+  if (!password) return fail(res, 400, 'EMPTY', 'יש להזין סיסמה.');
   updateSettings({ adminHash: hashPassword(password) });
   res.json({ token: signToken(Date.now() + ADMIN_TTL, getSettings().tokenVersion) });
 });
 
 app.post('/api/admin/login', (req, res) => {
   const ip = req.ip || 'unknown';
-  if (!getSettings().adminHash) return fail(res, 409, 'NEEDS_SETUP', 'עדיין לא הוגדרה סיסמת מנהל.');
+  if (!hasAdminPassword()) return fail(res, 409, 'NEEDS_SETUP', 'עדיין לא הוגדרה סיסמת מנהל.');
   if (loginBlocked(ip)) return fail(res, 429, 'LOCKED', 'יותר מדי ניסיונות. נסה שוב בעוד 10 דקות.');
-  const password = String(req.body?.password || '');
-  if (!verifyPassword(password, getSettings().adminHash)) {
+  if (!checkPassword(String(req.body?.password || ''))) {
     loginFailed(ip);
     return fail(res, 401, 'BAD_PASSWORD', 'סיסמה שגויה.');
   }
@@ -170,7 +195,7 @@ app.post('/api/admin/login', (req, res) => {
   res.json({ token: signToken(Date.now() + ADMIN_TTL, getSettings().tokenVersion) });
 });
 
-app.get('/api/admin/settings', requireAdmin, (req, res) => {
+app.get('/api/admin/settings', requireAdmin, (_req, res) => {
   const s = getSettings();
   res.json({
     enabled: s.enabled,
@@ -181,9 +206,11 @@ app.get('/api/admin/settings', requireAdmin, (req, res) => {
     keys: { gemini: mask(systemKey('gemini')), elevenlabs: mask(systemKey('elevenlabs')) },
     geminiFromEnv: !s.keys.gemini && !!process.env.GEMINI_API_KEY,
     ttsModel: s.ttsModel,
+    elevenModel: s.elevenModel,
     textModel: s.textModel,
     publicUrl: s.publicUrl,
     dictionary: s.dictionary,
+    passwordFromEnv: !!envPassword(),
   });
 });
 
@@ -193,9 +220,10 @@ app.put('/api/admin/settings', requireAdmin, (req, res) => {
   if (typeof b.enabled === 'boolean') patch.enabled = b.enabled;
   if (['team', 'all', 'none'].includes(b.access)) patch.access = b.access as AccessMode;
   if (Number.isFinite(b.dailyLimit) && b.dailyLimit >= 0) patch.dailyLimit = Math.floor(b.dailyLimit);
-  if (typeof b.ttsModel === 'string' && /^[\w.-]{3,60}$/.test(b.ttsModel)) patch.ttsModel = b.ttsModel;
-  if (typeof b.textModel === 'string' && /^[\w.-]{3,60}$/.test(b.textModel)) patch.textModel = b.textModel;
-  if (typeof b.publicUrl === 'string' && (b.publicUrl === '' || /^https?:\/\/\S+$/.test(b.publicUrl))) patch.publicUrl = b.publicUrl.replace(/\/+$/, '');
+  for (const f of ['ttsModel', 'textModel', 'elevenModel']) {
+    if (typeof b[f] === 'string' && /^[\w.-]{3,60}$/.test(b[f])) patch[f] = b[f];
+  }
+  if (typeof b.publicUrl === 'string' && (b.publicUrl === '' || /^https?:\/\/\S+$/.test(b.publicUrl))) patch.publicUrl = b.publicUrl.trim();
   if (Array.isArray(b.dictionary)) {
     patch.dictionary = b.dictionary
       .filter((d: any) => d && typeof d.word === 'string' && typeof d.say === 'string' && d.word.trim())
@@ -216,7 +244,8 @@ app.put('/api/admin/keys', requireAdmin, (req, res) => {
 });
 
 app.post('/api/admin/team-token', requireAdmin, (_req, res) => {
-  const teamToken = randomToken();
+  // Short, easy to type code for employees.
+  const teamToken = randomToken(6).replace(/[-_]/g, 'x').slice(0, 8).toUpperCase();
   updateSettings({ teamToken });
   res.json({ teamToken });
 });
@@ -224,17 +253,12 @@ app.post('/api/admin/team-token', requireAdmin, (_req, res) => {
 app.post('/api/admin/password', requireAdmin, (req, res) => {
   const current = String(req.body?.current || '');
   const next = String(req.body?.next || '');
-  if (!verifyPassword(current, getSettings().adminHash)) return fail(res, 401, 'BAD_PASSWORD', 'הסיסמה הנוכחית שגויה.');
-  if (next.length < 8) return fail(res, 400, 'WEAK', 'הסיסמה החדשה חייבת להיות באורך 8 תווים לפחות.');
+  if (!checkPassword(current)) return fail(res, 401, 'BAD_PASSWORD', 'הסיסמה הנוכחית שגויה.');
+  if (!next) return fail(res, 400, 'EMPTY', 'יש להזין סיסמה חדשה.');
   // Changing the password also logs out every other browser.
   const tokenVersion = getSettings().tokenVersion + 1;
   updateSettings({ adminHash: hashPassword(next), tokenVersion });
   res.json({ token: signToken(Date.now() + ADMIN_TTL, tokenVersion) });
-});
-
-app.post('/api/admin/logout-all', requireAdmin, (_req, res) => {
-  updateSettings({ tokenVersion: getSettings().tokenVersion + 1 });
-  res.json({ ok: true });
 });
 
 app.use('/api', (_req, res) => fail(res, 404, 'NOT_FOUND', 'לא נמצא.'));
@@ -244,9 +268,10 @@ async function start() {
   const firstRun = await initStore(process.env.ADMIN_PASSWORD);
   initSecret(resolveSecret());
   // The initial password is now stored only as a hash; remove the plain copy from a local .env.
-  if (firstRun && process.env.STORE !== 'firestore' && fs.existsSync('.env')) {
+  if (firstRun && fs.existsSync('.env') && /^ADMIN_PASSWORD=.+$/m.test(fs.readFileSync('.env', 'utf8'))) {
     const env = fs.readFileSync('.env', 'utf8').replace(/^ADMIN_PASSWORD=.*$/m, 'ADMIN_PASSWORD=');
     fs.writeFileSync('.env', env, 'utf8');
+    delete process.env.ADMIN_PASSWORD;
   }
   if (DEV) {
     const { createServer } = await import('vite');

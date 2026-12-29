@@ -50,13 +50,13 @@ export function Card({ children, className = '' }: { children: ReactNode; classN
 
 export function Modal({ title, onClose, children, wide = false }: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[rgba(23,24,28,.28)] p-4 sm:p-8" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`my-auto w-full ${wide ? 'max-w-5xl' : 'max-w-lg'} rounded-[28px] bg-white p-6 shadow-2xl sm:p-8`}>
-        <div className="mb-5 flex items-start justify-between gap-4">
-          <h2 className="m-0 font-display text-[26px] font-medium leading-tight">{title}</h2>
-          {onClose && <button type="button" aria-label="סגור" onClick={onClose} className="h-10 w-10 flex-none rounded-xl border border-field bg-white text-lg text-[#5A5C66]">×</button>}
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(23,24,28,.28)] p-3 sm:p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={`flex max-h-[94dvh] w-full flex-col ${wide ? 'max-w-4xl' : 'max-w-md'} rounded-[24px] bg-white p-5 shadow-2xl sm:p-6`}>
+        <div className="mb-4 flex flex-none items-center justify-between gap-4">
+          <h2 className="m-0 font-display text-[22px] font-medium leading-tight">{title}</h2>
+          {onClose && <button type="button" aria-label="סגור" onClick={onClose} className="h-9 w-9 flex-none rounded-xl border border-field bg-white text-lg text-[#5A5C66]">×</button>}
         </div>
-        {children}
+        <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
       </div>
     </div>
   );
